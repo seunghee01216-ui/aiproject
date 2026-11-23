@@ -19,7 +19,7 @@ from sklearn.ensemble import RandomForestRegressor
 st.set_page_config(
     page_title="AI 초콜릿 추천",
     page_icon="🍬",
-    layout="wide"
+    layout="centered"
 )
 
 # 기존 프로젝트의 다른 페이지 메뉴 숨기기
