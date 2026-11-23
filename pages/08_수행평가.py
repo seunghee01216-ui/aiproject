@@ -25,9 +25,7 @@ st.set_page_config(
 # 기존 프로젝트의 다른 페이지 메뉴 숨기기
 st.markdown("""
 <style>
-[data-testid="stSidebar"] {
-    display: none;
-}
+
 
 [data-testid="stHeader"] {
     background-color: transparent;
