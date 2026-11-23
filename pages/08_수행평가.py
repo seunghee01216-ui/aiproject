@@ -11,9 +11,10 @@ from sklearn.pipeline import Pipeline
 from sklearn.impute import SimpleImputer
 from sklearn.ensemble import RandomForestRegressor
 
-# ==================================
+
+# ==========================================
 # 1. 페이지 설정
-# ==================================
+# ==========================================
 
 st.set_page_config(
     page_title="AI 초콜릿 추천",
@@ -21,25 +22,55 @@ st.set_page_config(
     layout="wide"
 )
 
+# 기존 프로젝트의 다른 페이지 메뉴 숨기기
 st.markdown("""
 <style>
+[data-testid="stSidebar"] {
+    display: none;
+}
+
+[data-testid="stHeader"] {
+    background-color: transparent;
+}
+
 .stApp {
     background-color: #FFF9F2;
 }
+
 h1, h2, h3 {
     color: #75452E;
 }
+
 .stButton > button {
     background-color: #75452E;
     color: white;
-    border-radius: 10px;
-    height: 50px;
+    border-radius: 12px;
+    height: 52px;
     font-size: 17px;
+    font-weight: bold;
+    border: none;
+}
+
+.stButton > button:hover {
+    background-color: #A66A45;
+    color: white;
+}
+
+[data-testid="stMetric"] {
+    background-color: #F5E8DB;
+    padding: 15px;
+    border-radius: 12px;
 }
 </style>
 """, unsafe_allow_html=True)
 
+
+# ==========================================
+# 2. 사이트 제목
+# ==========================================
+
 st.title("🍬 AI 초콜릿 추천")
+
 st.write(
     "나의 초콜릿 취향을 선택하면 "
     "인공지능이 취향에 맞는 초콜릿 TOP 5를 추천합니다."
@@ -48,71 +79,96 @@ st.write(
 st.divider()
 
 
-# ==================================
-# 2. 데이터 불러오기
-# ==================================
-
+# ==========================================
+# 3. 데이터 불러오기
+# ==========================================
 
 @st.cache_data
 def load_data():
 
-    folder = Path(__file__).resolve().parent
-    parent_folder = folder.parent
+    # 현재 Python 파일은 pages 폴더에 있음
+    current_folder = Path(__file__).resolve().parent
 
-    csv_path = parent_folder / "flavors_of_cacao.csv"
+    # CSV 파일은 pages 폴더의 상위 폴더에 있음
+    parent_folder = current_folder.parent
 
-    if not csv_path.exists():
-        st.error("CSV 파일을 찾을 수 없습니다.")
-        st.stop()
+    # CSV 파일 찾기
+    possible_files = [
+        parent_folder / "flavors_of_cacao.csv",
+        parent_folder / "flavors_of_cacao.csv",
+        parent_folder / "flavors_of_cacao.csv"
+    ]
 
+    # 이름이 다른 경우에도 자동 검색
+    possible_files += list(
+        parent_folder.glob("flavors_of_cacao*.csv")
+    )
+
+    csv_path = next(
+        (file for file in possible_files if file.exists()),
+        None
+    )
+
+    if csv_path is None:
+        raise FileNotFoundError(
+            "CSV 파일을 찾을 수 없습니다. "
+            "상위 폴더에 flavors_of_cacao CSV 파일을 넣어 주세요."
+        )
+
+    # 데이터 읽기
     data = pd.read_csv(csv_path)
 
-   
+    # 열 이름 정리 함수
+    def normalize_column(name):
 
-
-    # 열 이름 자동 정리
-    def normalize(name):
         return re.sub(
             r"[^a-z0-9]",
             "",
             str(name).lower()
         )
 
-    mapping = {
+    # 실제 CSV 열 이름과 사용할 열 이름 연결
+    column_mapping = {
         "companymakerifknown": "Company",
         "specificbeanoriginorbarname": "Bean_Origin",
+        "ref": "REF",
         "reviewdate": "Review_Date",
         "cocoapercent": "Cocoa_Percent",
+        "companylocation": "Company_Location",
+        "rating": "Rating",
         "beantype": "Bean_Type",
-        "broadbeanorigin": "Broad_Origin",
-        "rating": "Rating"
+        "broadbeanorigin": "Broad_Origin"
     }
 
-    rename = {}
+    rename_dict = {}
 
     for col in data.columns:
-        key = normalize(col)
 
-        if key in mapping:
-            rename[col] = mapping[key]
+        normalized = normalize_column(col)
 
-    data = data.rename(columns=rename)
+        if normalized in column_mapping:
 
-    required = [
+            rename_dict[col] = column_mapping[normalized]
+
+    data = data.rename(columns=rename_dict)
+
+    # 필수 열이 없으면 생성
+    required_columns = [
         "Company",
         "Bean_Origin",
         "Review_Date",
         "Cocoa_Percent",
+        "Rating",
         "Bean_Type",
-        "Broad_Origin",
-        "Rating"
+        "Broad_Origin"
     ]
 
-    for col in required:
+    for col in required_columns:
+
         if col not in data.columns:
             data[col] = np.nan
 
-    # 숫자 데이터 변환
+    # 카카오 함량 숫자로 변환
     data["Cocoa_Percent"] = pd.to_numeric(
         data["Cocoa_Percent"]
         .astype(str)
@@ -120,303 +176,496 @@ def load_data():
         errors="coerce"
     )
 
+    # 평점 숫자로 변환
     data["Rating"] = pd.to_numeric(
         data["Rating"],
         errors="coerce"
     )
 
+    # 평가 연도 숫자로 변환
     data["Review_Date"] = pd.to_numeric(
         data["Review_Date"],
         errors="coerce"
     )
 
+    # 평점과 카카오 함량이 없는 행 제거
     data = data.dropna(
         subset=["Cocoa_Percent", "Rating"]
     )
 
+    # 비정상적인 값 제거
     data = data[
-        (data["Cocoa_Percent"].between(0, 100)) &
-        (data["Rating"].between(0, 5))
+        data["Cocoa_Percent"].between(0, 100) &
+        data["Rating"].between(0, 5)
     ].copy()
 
-    # 문자 데이터 결측치 처리
-    for col in [
+    # 문자 데이터 전처리
+    text_columns = [
         "Company",
         "Bean_Origin",
         "Bean_Type",
         "Broad_Origin"
-    ]:
+    ]
+
+    for col in text_columns:
+
         data[col] = (
             data[col]
             .astype("string")
             .str.strip()
-            .replace(["", "nan", "<NA>"], pd.NA)
-            .fillna("정보 없음")
         )
+
+        data[col] = data[col].replace(
+            ["", "nan", "None", "<NA>"],
+            pd.NA
+        )
+
+        data[col] = data[col].fillna("정보 없음")
 
     return data
 
 
 try:
+
     df = load_data()
 
 except Exception as e:
-    st.error(f"데이터 오류: {e}")
+
+    st.error(f"데이터 불러오기 오류: {e}")
     st.stop()
 
 
-# ==================================
-# 3. 인공지능 학습
-# ==================================
+# 데이터 개수 확인
+if len(df) < 10:
 
-categorical_cols = [
+    st.error("인공지능 학습에 필요한 데이터가 부족합니다.")
+    st.stop()
+
+
+# ==========================================
+# 4. 인공지능 모델 학습
+# ==========================================
+
+categorical_columns = [
     "Company",
     "Bean_Origin",
     "Bean_Type",
     "Broad_Origin"
 ]
 
-numeric_cols = [
+numeric_columns = [
     "Cocoa_Percent",
     "Review_Date"
 ]
 
-features = categorical_cols + numeric_cols
+feature_columns = (
+    categorical_columns + numeric_columns
+)
 
 
 @st.cache_resource
-def train_model(data):
+def train_ai(data):
 
-    X = data[features]
-    y = data["Rating"]
+    X = data[feature_columns].copy()
+    y = data["Rating"].copy()
 
-    categorical = Pipeline([
-        ("imputer", SimpleImputer(strategy="most_frequent")),
-        ("encoder", OneHotEncoder(handle_unknown="ignore"))
+    # 범주형 데이터 처리
+    categorical_transformer = Pipeline([
+        (
+            "imputer",
+            SimpleImputer(strategy="most_frequent")
+        ),
+        (
+            "encoder",
+            OneHotEncoder(handle_unknown="ignore")
+        )
     ])
 
-    numeric = Pipeline([
-        ("imputer", SimpleImputer(strategy="median"))
+    # 숫자형 데이터 처리
+    numeric_transformer = Pipeline([
+        (
+            "imputer",
+            SimpleImputer(strategy="median")
+        )
     ])
 
-    preprocess = ColumnTransformer([
-        ("cat", categorical, categorical_cols),
-        ("num", numeric, numeric_cols)
+    # 전처리
+    preprocessor = ColumnTransformer([
+        (
+            "categorical",
+            categorical_transformer,
+            categorical_columns
+        ),
+        (
+            "numeric",
+            numeric_transformer,
+            numeric_columns
+        )
     ])
 
+    # 랜덤 포레스트 회귀 모델
     model = Pipeline([
-        ("preprocess", preprocess),
-        ("model", RandomForestRegressor(
-            n_estimators=100,
-            random_state=42
-        ))
+        ("preprocessor", preprocessor),
+
+        (
+            "regressor",
+            RandomForestRegressor(
+                n_estimators=100,
+                random_state=42,
+                min_samples_leaf=2,
+                n_jobs=-1
+            )
+        )
     ])
 
+    # 인공지능 학습
     model.fit(X, y)
 
     return model
 
 
-if len(df) < 10:
-    st.error("학습할 데이터가 부족합니다.")
-    st.stop()
+with st.spinner("🤖 인공지능이 초콜릿 데이터를 학습하고 있어요..."):
 
-model = train_model(df)
+    model = train_ai(df)
 
 
-# ==================================
-# 4. 사용자 취향 선택
-# ==================================
+# ==========================================
+# 5. 사용자 취향 입력
+# ==========================================
 
-st.subheader("💝 나의 초콜릿 취향 선택")
+st.subheader("💝 나의 초콜릿 취향")
+
+st.write(
+    "아래 항목에서 원하는 초콜릿의 특징을 선택해 주세요."
+)
 
 col1, col2 = st.columns(2)
 
 with col1:
 
     cocoa = st.slider(
-        "🍫 원하는 카카오 함량 (%)",
-        40, 100, 70
+        "🍫 원하는 카카오 함량",
+        min_value=40,
+        max_value=100,
+        value=70,
+        step=1
     )
 
-    origin_options = sorted(
-        df["Broad_Origin"].unique()
+    st.caption(
+        f"선택한 카카오 함량: {cocoa}%"
+    )
+
+
+with col2:
+
+    origin_list = sorted(
+        df["Broad_Origin"].unique().tolist()
     )
 
     origin = st.selectbox(
         "🌎 선호하는 카카오 원산지",
-        ["상관없음"] + origin_options
+        ["상관없음"] + origin_list
     )
 
-with col2:
 
-    bean_options = sorted(
-        df["Bean_Type"].unique()
-    )
-
-    bean = st.selectbox(
-        "🌱 선호하는 카카오 원두 종류",
-        ["상관없음"] + bean_options
-    )
-
-st.caption(
-    f"선택한 카카오 함량: {cocoa}%"
+bean_list = sorted(
+    df["Bean_Type"].unique().tolist()
 )
+
+bean = st.selectbox(
+    "🌱 선호하는 카카오 원두 종류",
+    ["상관없음"] + bean_list
+)
+
 
 st.divider()
 
 
-# ==================================
-# 5. AI 초콜릿 추천
-# ==================================
+# ==========================================
+# 6. AI 초콜릿 추천 함수
+# ==========================================
+
+def recommend_chocolate(
+    data,
+    cocoa_preference,
+    origin_preference,
+    bean_preference
+):
+
+    candidates = data.copy()
+
+    # 원산지 조건 적용
+    if origin_preference != "상관없음":
+
+        candidates = candidates[
+            candidates["Broad_Origin"] == origin_preference
+        ].copy()
+
+    # 원두 종류 조건 적용
+    if bean_preference != "상관없음":
+
+        candidates = candidates[
+            candidates["Bean_Type"] == bean_preference
+        ].copy()
+
+    # 회사별 제품 개수 확인
+    def company_count(frame):
+
+        return frame[
+            frame["Company"] != "정보 없음"
+        ]["Company"].nunique()
+
+    # 서로 다른 회사 5개가 부족하면 원두 조건 완화
+    if company_count(candidates) < 5:
+
+        candidates = data.copy()
+
+        if origin_preference != "상관없음":
+
+            candidates = candidates[
+                candidates["Broad_Origin"] == origin_preference
+            ].copy()
+
+    # 그래도 부족하면 전체 데이터 사용
+    if company_count(candidates) < 5:
+
+        candidates = data.copy()
+
+    # 회사 정보가 없는 제품은 추천에서 제외
+    candidates = candidates[
+        candidates["Company"] != "정보 없음"
+    ].copy()
+
+    # AI 예상 평점 계산
+    candidates["AI_예상평점"] = model.predict(
+        candidates[feature_columns]
+    )
+
+    # 예상 평점은 0~5 범위로 제한
+    candidates["AI_예상평점"] = np.clip(
+        candidates["AI_예상평점"],
+        0,
+        5
+    )
+
+    # 사용자가 원하는 카카오 함량과의 차이
+    candidates["함량차이"] = abs(
+        candidates["Cocoa_Percent"] -
+        cocoa_preference
+    )
+
+    # 추천 점수 계산
+    # 예상 평점이 높고 원하는 카카오 함량에 가까울수록 유리
+    candidates["추천점수"] = (
+        candidates["AI_예상평점"]
+        - candidates["함량차이"] * 0.025
+    )
+
+    # 추천 점수가 높은 순서대로 정렬
+    candidates = candidates.sort_values(
+        by="추천점수",
+        ascending=False
+    )
+
+    # 같은 회사 중복 제거
+    # 한 회사당 가장 높은 추천 점수를 받은 제품만 남김
+    result = candidates.drop_duplicates(
+        subset=["Company"],
+        keep="first"
+    ).head(5).copy()
+
+    result = result.reset_index(drop=True)
+
+    return result
+
+
+# ==========================================
+# 7. 추천 버튼
+# ==========================================
 
 if st.button(
     "🍬 AI 초콜릿 추천받기",
     use_container_width=True
 ):
 
-    candidates = df.copy()
+    result = recommend_chocolate(
+        df,
+        cocoa,
+        origin,
+        bean
+    )
 
-    # 원산지 조건
-    if origin != "상관없음":
-        candidates = candidates[
-            candidates["Broad_Origin"] == origin
-        ]
+    if len(result) == 0:
 
-    # 원두 종류 조건
-    if bean != "상관없음":
-        candidates = candidates[
-            candidates["Bean_Type"] == bean
-        ]
-
-    # 조건에 맞는 데이터가 부족하면 조건 완화
-    if len(candidates) < 5:
-
-        st.warning(
-            "선택한 조건에 맞는 제품이 적어 "
-            "원산지 조건을 우선 적용합니다."
+        st.error(
+            "추천할 수 있는 초콜릿 데이터가 없습니다."
         )
 
-        candidates = df.copy()
+    else:
 
-        if origin != "상관없음":
-            candidates = candidates[
-                candidates["Broad_Origin"] == origin
+        st.balloons()
+
+        st.success(
+            "나에게 맞는 초콜릿 추천이 완료되었습니다!"
+        )
+
+        st.header("🏆 나만의 초콜릿 TOP 5")
+
+        if len(result) < 5:
+
+            st.warning(
+                "조건에 맞는 서로 다른 제조 회사가 "
+                "5개보다 적어 일부 순위만 표시합니다."
+            )
+
+        # ==================================
+        # 추천 결과 표시
+        # ==================================
+
+        for i, row in result.iterrows():
+
+            rank = i + 1
+
+            with st.container(border=True):
+
+                st.subheader(
+                    f"{rank}위 🏅 {row['Company']}"
+                )
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+
+                    st.write(
+                        f"🍫 카카오 함량: "
+                        f"{row['Cocoa_Percent']}%"
+                    )
+
+                    st.write(
+                        f"🌎 카카오 원산지: "
+                        f"{row['Broad_Origin']}"
+                    )
+
+                with col2:
+
+                    st.write(
+                        f"🌱 원두 종류: "
+                        f"{row['Bean_Type']}"
+                    )
+
+                    st.write(
+                        f"⭐ AI 예상 평점: "
+                        f"{row['AI_예상평점']:.2f}점"
+                    )
+
+                st.caption(
+                    f"제품명: {row['Bean_Origin']}"
+                )
+
+        # ==================================
+        # 추천 결과 표
+        # ==================================
+
+        st.divider()
+
+        st.subheader("📋 추천 결과 한눈에 보기")
+
+        display_data = result[
+            [
+                "Company",
+                "Bean_Origin",
+                "Cocoa_Percent",
+                "Broad_Origin",
+                "AI_예상평점"
             ]
+        ].copy()
 
-    if len(candidates) < 5:
-
-        st.warning(
-            "조건에 맞는 제품이 부족하여 "
-            "전체 데이터에서 추천합니다."
+        display_data.insert(
+            0,
+            "순위",
+            range(1, len(display_data) + 1)
         )
 
-        candidates = df.copy()
+        display_data.columns = [
+            "순위",
+            "제조 회사",
+            "초콜릿 제품",
+            "카카오 함량(%)",
+            "원산지",
+            "AI 예상 평점"
+        ]
 
-    # AI 예상 평점
-    candidates = candidates.copy()
+        st.dataframe(
+            display_data,
+            use_container_width=True,
+            hide_index=True
+        )
 
-    candidates["예상평점"] = np.clip(
-        model.predict(candidates[features]),
-        0,
-        5
-    )
+        # ==================================
+        # 추천 평점 그래프
+        # ==================================
 
-    # 카카오 함량 취향과의 차이
-    candidates["함량차이"] = abs(
-        candidates["Cocoa_Percent"] - cocoa
-    )
+        st.divider()
 
-    # 추천 점수 계산
-    candidates["추천점수"] = (
-        candidates["예상평점"]
-        - candidates["함량차이"] * 0.025
-    )
+        st.subheader("📊 AI 추천 초콜릿 평점 비교")
 
-    # 추천 TOP 5
-    result = candidates.sort_values(
-        "추천점수",
-        ascending=False
-    ).head(5)
+        chart_data = result[
+            ["AI_예상평점"]
+        ].copy()
 
-    st.success("나에게 맞는 초콜릿을 찾았어요! 🎉")
-
-    st.header("🏆 나만의 초콜릿 TOP 5")
-
-    for i, (_, row) in enumerate(
-        result.iterrows(), start=1
-    ):
-
-        with st.container(border=True):
-
-            st.subheader(
-                f"{i}위 🏅 {row['Company']}"
+        chart_data.index = [
+            f"{i}위 {company}"
+            for i, company in enumerate(
+                result["Company"],
+                start=1
             )
+        ]
 
-            col1, col2 = st.columns(2)
+        chart_data.columns = ["AI 예상 평점"]
 
-            with col1:
-                st.write(
-                    f"🍫 카카오 함량: {row['Cocoa_Percent']}%"
-                )
+        st.bar_chart(
+            chart_data,
+            y="AI 예상 평점"
+        )
 
-                st.write(
-                    f"🌎 원산지: {row['Broad_Origin']}"
-                )
+        # ==================================
+        # 추천 알고리즘 설명
+        # ==================================
 
-            with col2:
-                st.write(
-                    f"🌱 원두 종류: {row['Bean_Type']}"
-                )
+        st.divider()
 
-                st.write(
-                    f"⭐ AI 예상 평점: {row['예상평점']:.2f}점"
-                )
+        st.subheader("🤖 AI 추천 원리")
 
-            st.caption(
-                f"초콜릿 이름: {row['Bean_Origin']}"
-            )
+        st.write("""
+        ① 기존 초콜릿 데이터를 인공지능에 학습시킵니다.
 
-    # ==================================
-    # 6. 추천 결과 그래프
-    # ==================================
+        ② 사용자가 카카오 함량, 원산지, 원두 종류를 선택합니다.
 
-    st.divider()
+        ③ 랜덤 포레스트 알고리즘이 각 초콜릿의 예상 평점을 계산합니다.
 
-    st.subheader("📊 추천 초콜릿 평점 비교")
+        ④ 사용자가 원하는 카카오 함량과의 차이를 반영합니다.
 
-    chart = result[
-        ["예상평점"]
-    ].copy()
+        ⑤ 같은 제조 회사의 중복을 제거하고 서로 다른 회사의
+        초콜릿 TOP 5를 추천합니다.
+        """)
 
-    chart.index = [
-        f"{i}위" for i in range(1, len(chart) + 1)
-    ]
-
-    st.bar_chart(chart)
-
-    st.info(
-        "인공지능은 기존 초콜릿의 데이터를 학습하여 "
-        "예상 평점을 계산하고, 카카오 함량 취향까지 "
-        "반영하여 초콜릿을 추천합니다."
-    )
-
-    st.caption(
-        "※ AI 예상 평점은 실제 평점이 아닌 모델의 예측값입니다."
-    )
+        st.info(
+            "추천 결과는 과거 데이터에 기반한 인공지능의 "
+            "예측이며 실제 소비자 만족도를 보장하지 않습니다."
+        )
 
 
-# ==================================
-# 7. 하단
-# ==================================
+# ==========================================
+# 8. 사이트 하단
+# ==========================================
 
 st.divider()
 
 st.markdown(
     """
-    <div style="text-align:center;">
-        <h3>🍬 AI Chocolate Recommend</h3>
-        <p>나만의 초콜릿을 인공지능으로 찾아보세요!</p>
+    <div style="text-align:center; color:#75452E;">
+        <h3>🍬 AI 초콜릿 추천</h3>
+        <p>인공지능으로 나에게 맞는 초콜릿을 찾아보세요!</p>
     </div>
     """,
     unsafe_allow_html=True
